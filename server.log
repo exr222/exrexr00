@@ -1,0 +1,8 @@
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /css/style.css HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /js/script.js HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /template1.html HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /en.json HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /form.html HTTP/1.1" 200 -
+127.0.0.1 - - [03/Jan/2026 10:48:32] code 404, message File not found
+127.0.0.1 - - [03/Jan/2026 10:48:32] "GET /images/portrait.png HTTP/1.1" 404 -

@@ -1,50 +1,35 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>My To-Do</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
-    <link rel="stylesheet" href="style.css">
+    <title data-i18n="title">CV Builder</title>
+    <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-    <div class="app-container">
-        <!-- Sidebar -->
-        <aside class="sidebar">
-            <div class="sidebar-header">
-                <h3>القوائم</h3>
+    <header>
+        <nav>
+            <div class="logo">
+                <h1 data-i18n="h1">CV Builder</h1>
             </div>
-            <ul class="lists-nav">
-                <li class="list-item active" data-list-name="المهام اليومية">
-                    <i class="fas fa-sun"></i>
-                    <span>المهام اليومية</span>
-                </li>
-                <li class="list-item" data-list-name="الخطط المستقبلية">
-                    <i class="fas fa-calendar-alt"></i>
-                    <span>الخطط المستقبلية</span>
-                </li>
-            </ul>
-        </aside>
-
-        <!-- Main Content -->
-        <main class="main-content">
-            <div class="list-header">
-                <h1 id="list-title">المهام اليومية</h1>
+            <div class="language-switcher">
+                <button id="lang-en" data-i18n="lang-en">English</button>
+                <button id="lang-ar" data-i18n="lang-ar">العربية</button>
             </div>
-
-            <div class="tasks-container">
-                <ul id="task-list">
-                    <!-- Tasks will be rendered here by JavaScript -->
-                </ul>
-            </div>
-
-            <div class="add-task-container">
-                <button id="add-task-btn" aria-label="Add task">+</button>
-                <input type="text" id="task-input" placeholder="إضافة مهمة...">
-            </div>
-        </main>
-    </div>
-
-    <script src="script.js"></script>
+        </nav>
+    </header>
+    <main class="main-container">
+        <div id="form-container">
+            <!-- Form will be loaded here -->
+        </div>
+        <div id="cv-container">
+            <!-- CV templates will be dynamically loaded here -->
+        </div>
+    </main>
+    <footer>
+        <p data-i18n="footer">&copy; 2023 CV Builder</p>
+    </footer>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <script src="js/script.js"></script>
 </body>
 </html>
