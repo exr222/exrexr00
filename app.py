@@ -684,7 +684,16 @@ class PinDashApp(ctk.CTk):
         self.log_message(self.get_text("logging_ready"))
 
     def load_config(self):
-        config_path = pathlib.Path(__file__).parent / "config.json"
+        # Support PyInstaller standalone compilation config.json overrides
+        if getattr(sys, 'frozen', False):
+            # Running as bundled executable
+            local_path = pathlib.Path(sys.executable).parent / "config.json"
+            bundled_path = pathlib.Path(getattr(sys, '_MEIPASS', '')) / "config.json"
+            config_path = local_path if local_path.exists() else bundled_path
+        else:
+            # Running as standard script
+            config_path = pathlib.Path(__file__).parent / "config.json"
+
         if config_path.exists():
             with open(config_path, "r", encoding="utf-8") as f:
                 self.config = json.load(f)
