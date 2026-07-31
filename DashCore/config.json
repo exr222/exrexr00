@@ -1,0 +1,146 @@
+{
+  "system": {
+    "version": "1.0.0",
+    "codename": "DashCore-Hybrid",
+    "default_language": "en"
+  },
+  "localization": {
+    "en": {
+      "app_title": "DashCore Desktop Automation Framework",
+      "tab_profiles": "Profiles",
+      "tab_tasks": "Task Manager",
+      "tab_queue": "Queue Automation",
+      "tab_rss": "RSS Feeds",
+      "tab_calendar": "Visual Calendar Grid",
+      "tab_distribution": "Distribution Manager",
+      "tab_groups": "Target Groups",
+      "tab_api": "API & Integrations",
+      "status_idle": "Status: Idle",
+      "status_running": "Status: Running background Python engine...",
+      "status_downloading": "Downloading Python dependency package...",
+      "status_error": "An error occurred: ",
+      "btn_save": "Save",
+      "btn_run": "Run Automation",
+      "btn_cancel": "Cancel",
+      "btn_add": "Add New",
+      "btn_delete": "Delete Selected",
+      "col_name": "Name",
+      "col_proxy": "Proxy",
+      "col_status": "Status",
+      "col_last_run": "Last Run",
+      "msg_confirm_delete": "Are you sure you want to delete this profile?",
+      "lbl_profile_name": "Profile Name:",
+      "lbl_proxy_address": "Proxy (ip:port:user:pass):"
+    },
+    "ar": {
+      "app_title": "إطار عمل الأتمتة المكتبي داش-كور",
+      "tab_profiles": "الملفات الشخصية",
+      "tab_tasks": "مدير المهام",
+      "tab_queue": "أتمتة الطابور",
+      "tab_rss": "خلاصات RSS",
+      "tab_calendar": "شبكة التقويم المرئي",
+      "tab_distribution": "مدير التوزيع",
+      "tab_groups": "مجموعات الاستهداف",
+      "tab_api": "واجهة برمجة التطبيقات والدمج",
+      "status_idle": "الحالة: خامل",
+      "status_running": "الحالة: تشغيل محرك بايثون الخلفي...",
+      "status_downloading": "جاري تحميل حزمة بايثون المطلوبة...",
+      "status_error": "حدث خطأ: ",
+      "btn_save": "حفظ",
+      "btn_run": "تشغيل الأتمتة",
+      "btn_cancel": "إلغاء",
+      "btn_add": "إضافة جديد",
+      "btn_delete": "حذف المحدد",
+      "col_name": "الاسم",
+      "col_proxy": "الوكيل (بروكسي)",
+      "col_status": "الحالة",
+      "col_last_run": "آخر تشغيل",
+      "msg_confirm_delete": "هل أنت متأكد أنك تريد حذف هذا الملف الشخصي؟",
+      "lbl_profile_name": "اسم الملف الشخصي:",
+      "lbl_proxy_address": "الوكيل (IP:Port:User:Pass):"
+    }
+  },
+  "themes": {
+    "active_theme": "Deep Blue",
+    "list": {
+      "White": {
+        "bg_primary": "#FFFFFF",
+        "bg_secondary": "#F4F6F9",
+        "bg_tertiary": "#E2E8F0",
+        "fg_primary": "#1A202C",
+        "fg_secondary": "#4A5568",
+        "accent": "#3182CE",
+        "accent_hover": "#2B6CB0",
+        "border": "#CBD5E0"
+      },
+      "Deep Blue": {
+        "bg_primary": "#0F172A",
+        "bg_secondary": "#1E293B",
+        "bg_tertiary": "#334155",
+        "fg_primary": "#F8FAFC",
+        "fg_secondary": "#94A3B8",
+        "accent": "#3B82F6",
+        "accent_hover": "#2563EB",
+        "border": "#475569"
+      },
+      "Sleek Black": {
+        "bg_primary": "#0A0A0A",
+        "bg_secondary": "#121212",
+        "bg_tertiary": "#1C1C1C",
+        "fg_primary": "#FFFFFF",
+        "fg_secondary": "#A0A0A0",
+        "accent": "#E50914",
+        "accent_hover": "#B20710",
+        "border": "#2C2C2C"
+      }
+    }
+  },
+  "automation": {
+    "endpoints": {
+      "telegram_bot": "https://api.telegram.org/bot{token}/sendMessage",
+      "ai_caption_generation": "https://api.openai.com/v1/chat/completions",
+      "fallback_webhook": "https://api.dashcore.local/webhook/receiver"
+    },
+    "resilient_locators": {
+      "login_email": "//*[@data-testid='login-email-input' or @aria-label='Email' or @name='email']",
+      "login_password": "//*[@data-testid='login-password-input' or @aria-label='Password' or @name='password']",
+      "submit_btn": "//*[@data-testid='login-submit-button' or @aria-label='Log in' or @type='submit']",
+      "nav_profile": "//*[@data-testid='nav-profile-link' or @aria-label='Profile']",
+      "search_bar": "//*[@data-testid='search-input' or @aria-label='Search' or @name='q']",
+      "connect_button": "//*[@data-testid='connect-action-btn' or @aria-label='Connect' or contains(@aria-label, 'Connect') or contains(@data-testid, 'connect')]",
+      "message_composer": "//*[@data-testid='message-text-area' or @aria-label='Write a message' or @role='textbox']",
+      "composer_submit": "//*[@data-testid='message-send-btn' or @aria-label='Send' or @type='submit']"
+    },
+    "schemas": {
+      "rss_feed": {
+        "url": "",
+        "last_fetched": "",
+        "frequency_minutes": 60,
+        "auto_queue": true
+      },
+      "content_calendar": {
+        "campaign_id": "",
+        "scheduled_time": "YYYY-MM-DD HH:MM:SS",
+        "payload": {
+          "title": "",
+          "description": "",
+          "media_url": "",
+          "target_group_ids": []
+        },
+        "status": "pending|completed|failed"
+      },
+      "multi_queue_distribution": {
+        "queue_id": "",
+        "name": "",
+        "targets": [],
+        "random_interval_min_sec": 30,
+        "random_interval_max_sec": 300,
+        "exponential_backoff": {
+          "enabled": true,
+          "base_delay_sec": 5,
+          "max_retries": 5
+        }
+      }
+    }
+  }
+}

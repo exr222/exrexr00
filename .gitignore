@@ -1,0 +1,10 @@
+DashCore/bin/
+DashCore/obj/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+temp_images/
+test_data.db
+*.tmp
