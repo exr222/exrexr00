@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+.venv/
+venv/
+pip-selfcheck.json
+pip-log.txt
+
+# Databases & AppData
+*.db
+*.db-journal
+test_sandbox_run/
