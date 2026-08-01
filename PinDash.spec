@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('config.json', '.')]
+datas = [('config.json', '.'), ('embedded_python_runtime', 'embedded_python_runtime')]
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('customtkinter')

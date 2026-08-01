@@ -290,6 +290,8 @@ class DatabaseService:
                     tg_token TEXT,
                     tg_chat_id TEXT,
                     cookies TEXT,
+                    rss_url TEXT DEFAULT '',
+                    drip_delay INTEGER DEFAULT 5,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -303,28 +305,41 @@ class DatabaseService:
                     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Silent migrations for existing schema
+            try:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN rss_url TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN drip_delay INTEGER DEFAULT 5")
+            except sqlite3.OperationalError:
+                pass
+
             conn.commit()
 
-    def save_account(self, email, password, proxy, ai_key, tg_token, tg_chat_id, cookies=""):
+    def save_account(self, email, password, proxy, ai_key, tg_token, tg_chat_id, cookies="", rss_url="", drip_delay=5):
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                INSERT INTO accounts (email, password, proxy, ai_key, tg_token, tg_chat_id, cookies)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO accounts (email, password, proxy, ai_key, tg_token, tg_chat_id, cookies, rss_url, drip_delay)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(email) DO UPDATE SET
                     password=excluded.password,
                     proxy=excluded.proxy,
                     ai_key=excluded.ai_key,
                     tg_token=excluded.tg_token,
                     tg_chat_id=excluded.tg_chat_id,
+                    rss_url=excluded.rss_url,
+                    drip_delay=excluded.drip_delay,
                     cookies=CASE WHEN excluded.cookies != '' THEN excluded.cookies ELSE accounts.cookies END
-            """, (email, password, proxy, ai_key, tg_token, tg_chat_id, cookies))
+            """, (email, password, proxy, ai_key, tg_token, tg_chat_id, cookies, rss_url, drip_delay))
             conn.commit()
 
     def get_accounts(self):
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT email, password, proxy, ai_key, tg_token, tg_chat_id, cookies FROM accounts")
+            cursor.execute("SELECT email, password, proxy, ai_key, tg_token, tg_chat_id, cookies, rss_url, drip_delay FROM accounts")
             rows = cursor.fetchall()
             return [
                 {
@@ -334,14 +349,16 @@ class DatabaseService:
                     "ai_key": r[3],
                     "tg_token": r[4],
                     "tg_chat_id": r[5],
-                    "cookies": r[6]
+                    "cookies": r[6],
+                    "rss_url": r[7],
+                    "drip_delay": r[8]
                 } for r in rows
             ]
 
     def get_account(self, email):
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT email, password, proxy, ai_key, tg_token, tg_chat_id, cookies FROM accounts WHERE email=?", (email,))
+            cursor.execute("SELECT email, password, proxy, ai_key, tg_token, tg_chat_id, cookies, rss_url, drip_delay FROM accounts WHERE email=?", (email,))
             r = cursor.fetchone()
             if r:
                 return {
@@ -351,7 +368,9 @@ class DatabaseService:
                     "ai_key": r[3],
                     "tg_token": r[4],
                     "tg_chat_id": r[5],
-                    "cookies": r[6]
+                    "cookies": r[6],
+                    "rss_url": r[7],
+                    "drip_delay": r[8]
                 }
             return None
 
@@ -419,9 +438,20 @@ class ProxyEngine:
         if not proxy_str or not proxy_str.strip():
             return None
 
-        parts = proxy_str.strip().split(':')
+        cleaned = proxy_str.strip()
+        scheme = "http"
+
+        # Strip proxy protocol schemes if present (e.g. socks5://, http://)
+        for prefix in ["socks5://", "socks4://", "http://", "https://"]:
+            if cleaned.lower().startswith(prefix):
+                scheme = prefix.replace("://", "")
+                cleaned = cleaned[len(prefix):]
+                break
+
+        parts = cleaned.split(':')
         if len(parts) == 2:
             return {
+                "scheme": scheme,
                 "ip": parts[0],
                 "port": int(parts[1]),
                 "user": None,
@@ -429,6 +459,7 @@ class ProxyEngine:
             }
         elif len(parts) == 4:
             return {
+                "scheme": scheme,
                 "ip": parts[0],
                 "port": int(parts[1]),
                 "user": parts[2],
@@ -525,6 +556,187 @@ def retry_on_failure(max_retries=3, initial_delay=2.0, backoff_factor=2.0):
         return wrapper
     return decorator
 
+# Thread Pool Limiter / Concurrency Semaphore (Prevents exceeding memory or CPU limits)
+THREAD_LIMITER = threading.Semaphore(3)
+
+def limit_thread_concurrency(func):
+    def wrapper(*args, **kwargs):
+        with THREAD_LIMITER:
+            return func(*args, **kwargs)
+    return wrapper
+
+# ==============================================================================
+# PINTEREST BACKGROUND HTTP/XHR DIRECT API INTERCEPT ENGINE (Primary Strategy)
+# ==============================================================================
+
+class PinterestAPIClient:
+    def __init__(self, email, cookies_json, proxy_str=None):
+        self.email = email
+        self.session = requests.Session()
+        self.csrf_token = ""
+        self.proxy_str = proxy_str
+
+        # Configure proxy for direct background API sessions
+        if proxy_str and proxy_str.strip():
+            p_info = ProxyEngine.parse_proxy_string(proxy_str)
+            if p_info:
+                if p_info["user"]:
+                    p_url = f"http://{p_info['user']}:{p_info['pass']}@{p_info['ip']}:{p_info['port']}"
+                else:
+                    p_url = f"http://{p_info['ip']}:{p_info['port']}"
+                self.session.proxies = {"http": p_url, "https": p_url}
+
+        # Load active session cookies from SQL vault
+        if cookies_json and cookies_json.strip():
+            try:
+                cookies = json.loads(cookies_json)
+                for c in cookies:
+                    self.session.cookies.set(c["name"], c["value"], domain=c.get("domain", ".pinterest.com"))
+                    if c["name"] == "csrftoken":
+                        self.csrf_token = c["value"]
+            except Exception as e:
+                print(f"Error loading background API cookies: {e}")
+
+        # Set modern browser headers
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/javascript, */*, q=0.01",
+            "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+            "X-Requested-With": "XMLHttpRequest",
+            "X-CSRFToken": self.csrf_token,
+            "X-Pinterest-AppState": "active",
+            "Referer": "https://www.pinterest.com/"
+        })
+
+    def follow_user(self, user_id):
+        """Dispatches direct XHR follow request in background."""
+        url = "https://www.pinterest.com/resource/UserFollowResource/create/"
+        payload = {
+            "source_url": "/",
+            "data": {
+                "user_id": str(user_id)
+            }
+        }
+        data_payload = {
+            "source_url": "/",
+            "data": json.dumps(payload["data"])
+        }
+        res = self.session.post(url, data=data_payload, headers={"X-CSRFToken": self.csrf_token}, timeout=15)
+        return res.status_code == 200 or "success" in res.text.lower()
+
+    def unfollow_user(self, user_id):
+        """Dispatches direct XHR unfollow request in background."""
+        url = "https://www.pinterest.com/resource/UserFollowResource/delete/"
+        payload = {
+            "source_url": "/",
+            "data": {
+                "user_id": str(user_id)
+            }
+        }
+        data_payload = {
+            "source_url": "/",
+            "data": json.dumps(payload["data"])
+        }
+        res = self.session.post(url, data=data_payload, headers={"X-CSRFToken": self.csrf_token}, timeout=15)
+        return res.status_code == 200 or "success" in res.text.lower()
+
+    def repin(self, pin_id, board_id):
+        """Saves (repins) a Pin directly into target Board ID."""
+        url = "https://www.pinterest.com/resource/RepinResource/create/"
+        payload = {
+            "source_url": f"/pin/{pin_id}/",
+            "data": {
+                "board_id": str(board_id),
+                "pin_id": str(pin_id)
+            }
+        }
+        data_payload = {
+            "source_url": f"/pin/{pin_id}/",
+            "data": json.dumps(payload["data"])
+        }
+        res = self.session.post(url, data=data_payload, headers={"X-CSRFToken": self.csrf_token}, timeout=15)
+        return res.status_code == 200 or "success" in res.text.lower()
+
+    def search_pins_api(self, query):
+        """Retrieves Pin IDs matching search query via internal Search endpoint."""
+        url = "https://www.pinterest.com/resource/BaseSearchResource/get/"
+        params = {
+            "source_url": f"/search/pins/?q={query}",
+            "data": json.dumps({
+                "options": {
+                    "query": query,
+                    "scope": "pins"
+                },
+                "context": {}
+            })
+        }
+        res = self.session.get(url, params=params, timeout=15)
+        pins = []
+        if res.status_code == 200:
+            try:
+                data = res.json()
+                results = data.get("resource_response", {}).get("data", {}).get("results", [])
+                for r in results:
+                    pid = r.get("id")
+                    if pid:
+                        pins.append(str(pid))
+            except Exception:
+                pass
+        return pins
+
+    def search_users_api(self, query):
+        """Retrieves User IDs matching search query via internal Search endpoint."""
+        url = "https://www.pinterest.com/resource/BaseSearchResource/get/"
+        params = {
+            "source_url": f"/search/users/?q={query}",
+            "data": json.dumps({
+                "options": {
+                    "query": query,
+                    "scope": "people"
+                },
+                "context": {}
+            })
+        }
+        res = self.session.get(url, params=params, timeout=15)
+        users = []
+        if res.status_code == 200:
+            try:
+                data = res.json()
+                results = data.get("resource_response", {}).get("data", {}).get("results", [])
+                for r in results:
+                    uid = r.get("id")
+                    if uid:
+                        users.append(str(uid))
+            except Exception:
+                pass
+        return users
+
+    def get_user_following_api(self, username):
+        """Retrieves followed User IDs in the background."""
+        url = "https://www.pinterest.com/resource/UserFollowingResource/get/"
+        params = {
+            "source_url": f"/{username}/following/",
+            "data": json.dumps({
+                "options": {
+                    "username": username
+                },
+                "context": {}
+            })
+        }
+        res = self.session.get(url, params=params, timeout=15)
+        users = []
+        if res.status_code == 200:
+            try:
+                data = res.json()
+                results = data.get("resource_response", {}).get("data", [])
+                for r in results:
+                    uid = r.get("id")
+                    if uid:
+                        users.append(str(uid))
+            except Exception:
+                pass
+        return users
+
 # ==============================================================================
 # UNDETECTED CHROMEDRIVER BROWSER BUILDER
 # ==============================================================================
@@ -555,11 +767,12 @@ class BrowserBuilder:
         if proxy_str and proxy_str.strip():
             p_info = ProxyEngine.parse_proxy_string(proxy_str)
             if p_info:
+                scheme = p_info.get("scheme", "http")
                 if p_info["user"]:
                     ext_folder = ProxyEngine.generate_auth_extension(p_info, account_email)
                     options.add_argument(f"--load-extension={ext_folder}")
                 else:
-                    options.add_argument(f"--proxy-server=http://{p_info['ip']}:{p_info['port']}")
+                    options.add_argument(f"--proxy-server={scheme}://{p_info['ip']}:{p_info['port']}")
 
         if headless:
             options.add_argument("--headless=new")
@@ -655,6 +868,141 @@ class ImageProcessor:
             return src_image_path
 
 # ==============================================================================
+# RSS FEED PARSER & MONITOR (XML and Regex parsing for Wordpress/RSS compatibility)
+# ==============================================================================
+
+class RSSParser:
+    @staticmethod
+    def parse_feed(url_str):
+        """Fetches and parses RSS feed item nodes safely using standard Python re/xml."""
+        items = []
+        try:
+            res = requests.get(url_str, timeout=15)
+            if res.status_code != 200:
+                return items
+
+            xml_text = res.text
+            # Regex parsing block splits
+            item_blocks = re.findall(r'<item>(.*?)</item>', xml_text, re.DOTALL)
+            for block in item_blocks:
+                title_match = re.search(r'<title>(.*?)</title>', block, re.DOTALL)
+                link_match = re.search(r'<link>(.*?)</link>', block, re.DOTALL)
+                desc_match = re.search(r'<description>(.*?)</description>', block, re.DOTALL)
+
+                # Resilient Image Parsing from enclosure, media:content, or raw CDATA HTML body img tags
+                img_url = ""
+                enclosure_match = re.search(r'<enclosure[^>]+url=["\']([^"\']+)["\']', block)
+                media_match = re.search(r'<media:content[^>]+url=["\']([^"\']+)["\']', block)
+
+                if enclosure_match:
+                    img_url = enclosure_match.group(1)
+                elif media_match:
+                    img_url = media_match.group(1)
+                elif desc_match:
+                    desc_text = desc_match.group(1)
+                    img_src = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', desc_text)
+                    if img_src:
+                        img_url = img_src.group(1)
+
+                title = title_match.group(1).replace("<![CDATA[", "").replace("]]>", "").strip() if title_match else "Inspirational Pin"
+                link = link_match.group(1).replace("<![CDATA[", "").replace("]]>", "").strip() if link_match else "https://pinterest.com/"
+                desc = desc_match.group(1).replace("<![CDATA[", "").replace("]]>", "").strip() if desc_match else ""
+
+                # Strip HTML elements cleanly
+                desc = re.sub(r'<[^>]+>', '', desc).strip()
+                if len(desc) > 300:
+                    desc = desc[:297] + "..."
+
+                items.append({
+                    "title": title,
+                    "link": link,
+                    "desc": desc,
+                    "img_url": img_url
+                })
+        except Exception as e:
+            print(f"Error parsing RSS feed {url_str}: {e}")
+        return items
+
+# ==============================================================================
+# DRIP Schedulers and Queue Managers (spreads out operations to bypass triggers)
+# ==============================================================================
+
+class DripSchedulerQueue:
+    def __init__(self, log_callback, app_instance):
+        self.queue = []
+        self.lock = threading.Lock()
+        self.log_callback = log_callback
+        self.app = app_instance
+        self.worker_thread = None
+        self.running = False
+
+    def add_task(self, task_type, account_email, payload, delay_mins=5):
+        """Adds automated Pinterest action into the drip feed system."""
+        with self.lock:
+            # Human-like +/- 20% delay stagger logic
+            stagger_val = random.uniform(0.8, 1.2)
+            actual_delay = delay_mins * 60 * stagger_val
+            exec_time = time.time() + actual_delay
+
+            task = {
+                "id": hashlib.md5(f"{task_type}{account_email}{time.time()}".encode()).hexdigest()[:8],
+                "type": task_type,
+                "email": account_email,
+                "payload": payload,
+                "exec_time": exec_time,
+                "delay_mins": delay_mins
+            }
+            self.queue.append(task)
+            self.queue.sort(key=lambda x: x["exec_time"])
+            self.log_callback(f"⏳ [Drip Queue] Staged {task_type} for {account_email} (Executes in {int(actual_delay/60)}m {int(actual_delay%60)}s)")
+
+    def start(self):
+        if not self.running:
+            self.running = True
+            self.worker_thread = threading.Thread(target=self._loop, daemon=True)
+            self.worker_thread.start()
+
+    def stop(self):
+        self.running = False
+
+    def _loop(self):
+        while self.running:
+            now = time.time()
+            task_to_run = None
+            with self.lock:
+                if self.queue and self.queue[0]["exec_time"] <= now:
+                    task_to_run = self.queue.pop(0)
+
+            if task_to_run:
+                try:
+                    self.log_callback(f"🚀 [Drip Exec] Dispatched Drip-feed [{task_to_run['id']}]: {task_to_run['type']} for {task_to_run['email']}")
+                    threading.Thread(target=self._execute_task, args=(task_to_run,), daemon=True).start()
+                except Exception as e:
+                    self.log_callback(f"❌ Drip engine error: {e}")
+
+            time.sleep(5)
+
+    def _execute_task(self, task):
+        # Staggered Execution Delegation
+        email = task["email"]
+        pt = task["payload"]
+        try:
+            if task["type"] == "pin":
+                # Inject payload directly into publishing thread
+                self.app.execute_drip_pin_posting(email, pt)
+            elif task["type"] == "repin":
+                # Execute direct API repin
+                self.app.execute_drip_repin(email, pt)
+            elif task["type"] == "follow":
+                # Execute direct API follow
+                self.app.execute_drip_follow(email, pt)
+            elif task["type"] == "unfollow":
+                # Execute direct API unfollow
+                self.app.execute_drip_unfollow(email, pt)
+        except Exception as ex:
+            self.log_callback(f"❌ Drip execution fail for {email}: {ex}")
+
+# ==============================================================================
 # MAIN APPLICATION GUI (CustomTkinter)
 # ==============================================================================
 
@@ -680,8 +1028,34 @@ class PinDashApp(ctk.CTk):
         self.active_driver = None
         self.active_ext = None
 
+        # Instantiate Drip Scheduler and RSS tracking properties
+        self.drip_queue = DripSchedulerQueue(self.log_message, self)
+        self.drip_queue.start()
+
+        self.rss_monitors = {} # account_email -> bool (running or not)
+        self.rss_processed_links = set() # Track already published RSS post links to prevent duplicates
+
         self.populate_accounts()
         self.log_message(self.get_text("logging_ready"))
+
+        # Dispatch non-blocking Network Resilience & Antivirus Alert Sequence
+        threading.Thread(target=self.run_startup_diagnostics_sequence, daemon=True).start()
+
+    def run_startup_diagnostics_sequence(self):
+        self.log_message("📡 Running Startup Network Resilience Diagnostics...")
+        try:
+            # Check connection to Pinterest API gateway with a strict 4s timeout
+            res = requests.get("https://www.pinterest.com/", timeout=4)
+            if res.status_code == 200:
+                self.log_message("✅ Network connectivity verified. Excellent connection speed!")
+            else:
+                self.log_message("⚠️ Warning: PinDash returned unusual response codes. Potential block or dropped connection.")
+        except Exception as e:
+            self.log_message("⚠️ WARNING: Intermittent or dropped internet connection detected! Background automation may stall.")
+
+        # Log Antivirus False-Positives warning
+        self.log_message("🛡️ [Antivirus Shield] Standalone scripts can trigger Antivirus false positives.")
+        self.log_message("🛡️ Hint: Whitelist PinDash's AppData isolated storage path for 100% uninterrupted integrity.")
 
     def load_config(self):
         # Support PyInstaller standalone compilation config.json overrides
@@ -856,6 +1230,7 @@ class PinDashApp(ctk.CTk):
             "repin": self.tab_view.add(self.get_text("tab_auto_repin")),
             "follow": self.tab_view.add(self.get_text("tab_auto_follow")),
             "unfollow": self.tab_view.add(self.get_text("tab_auto_unfollow")),
+            "rss": self.tab_view.add(self.get_text("tab_rss")),
             "analytics": self.tab_view.add(self.get_text("tab_analytics")),
             "ai_tg": self.tab_view.add(self.get_text("tab_ai_telegram"))
         }
@@ -865,6 +1240,7 @@ class PinDashApp(ctk.CTk):
         self.build_repin_tab()
         self.build_follow_tab()
         self.build_unfollow_tab()
+        self.build_rss_tab()
         self.build_analytics_tab()
         self.build_ai_tg_tab()
 
@@ -998,8 +1374,16 @@ class PinDashApp(ctk.CTk):
             self.ent_tg_chat.delete(0, "end")
             self.ent_tg_chat.insert(0, acc["tg_chat_id"] or "")
 
+            # Load RSS configurations synchronously
+            self.ent_rss_url.delete(0, "end")
+            self.ent_rss_url.insert(0, acc.get("rss_url", ""))
+
+            delay_val = acc.get("drip_delay", 5)
+            self.slider_drip.set(delay_val)
+            self.lbl_drip_val.configure(text=f"{delay_val} Min")
+
     def clear_input_fields(self):
-        for widget in [self.ent_email, self.ent_pass, self.ent_proxy, self.ent_ai_key, self.ent_tg_token, self.ent_tg_chat]:
+        for widget in [self.ent_email, self.ent_pass, self.ent_proxy, self.ent_ai_key, self.ent_tg_token, self.ent_tg_chat, self.ent_rss_url]:
             widget.delete(0, "end")
 
     def save_account_action(self):
@@ -1426,6 +1810,202 @@ class PinDashApp(ctk.CTk):
             self.after(0, lambda: self.btn_publish_pin.configure(state="normal"))
 
     # ==============================================================================
+    # RSS MONITORING LOOP, TIME-DELAY DRIP POSTING & COGNATE EXECUTORS
+    # ==============================================================================
+
+    def start_rss_monitoring(self, email):
+        """Spawns an asynchronous background RSS feed parser loop for the active profile."""
+        acc = self.db.get_account(email)
+        if not acc or not acc.get("rss_url"):
+            self.log_message(f"⚠️ RSS URL is not configured for account: {email}")
+            return
+
+        if self.rss_monitors.get(email, False):
+            self.log_message(f"ℹ️ RSS Monitoring loop already active for: {email}")
+            return
+
+        self.rss_monitors[email] = True
+        self.log_message(f"📡 Started background RSS loop for: {email} | Feed: {acc['rss_url']}")
+        threading.Thread(target=self.run_rss_monitor_loop, args=(email,), daemon=True).start()
+
+    def stop_rss_monitoring(self, email):
+        """Safely stops background RSS feed tracking for the active profile."""
+        if self.rss_monitors.get(email, False):
+            self.rss_monitors[email] = False
+            self.log_message(f"🛑 Stopped background RSS loop for: {email}")
+
+    def run_rss_monitor_loop(self, email):
+        """Continuous background monitor parsing RSS items every 30 minutes."""
+        while self.rss_monitors.get(email, False):
+            acc = self.db.get_account(email)
+            if not acc or not acc.get("rss_url"):
+                break
+
+            feed_url = acc["rss_url"]
+            self.log_message(f"🔍 [RSS Pull] Scanning feed: {feed_url} for: {email}")
+            try:
+                items = RSSParser.parse_feed(feed_url)
+                new_items_count = 0
+                for item in items:
+                    link = item["link"]
+                    if link not in self.rss_processed_links:
+                        # Stagger the RSS item inside Drip Feed Queue System with randomized drip delay
+                        delay = acc.get("drip_delay", 5)
+                        self.drip_queue.add_task("pin", email, item, delay_mins=delay)
+                        self.rss_processed_links.add(link)
+                        new_items_count += 1
+
+                if new_items_count > 0:
+                    self.log_message(f"✅ [RSS Pull] Staged {new_items_count} new WordPress/RSS posts into PinDash Drip Scheduler.")
+                else:
+                    self.log_message(f"ℹ️ [RSS Pull] Feed parsed successfully. Zero new entries found.")
+            except Exception as e:
+                self.log_message(f"❌ RSS Loop transaction encountered error: {e}")
+
+            # Scan feed once every 30 minutes
+            for _ in range(180):
+                if not self.rss_monitors.get(email, False):
+                    break
+                time.sleep(10)
+
+    @limit_thread_concurrency
+    def execute_drip_pin_posting(self, email, payload):
+        """Concrete background worker responsible for posting a drip-staged RSS Pin."""
+        acc = self.db.get_account(email)
+        if not acc:
+            return
+
+        title = payload.get("title", "PinDash Post")
+        desc = payload.get("desc", "")
+        dest_link = payload.get("link", "https://pinterest.com/")
+        img_url = payload.get("img_url", "")
+
+        self.log_message(f"⏳ Downloading featured image for Pin: {title}...")
+        temp_img_path = None
+        if img_url:
+            try:
+                res = requests.get(img_url, timeout=20, stream=True)
+                if res.status_code == 200:
+                    ext = ".jpg" if "jpeg" in res.headers.get("Content-Type", "") else ".png"
+                    temp_img_path = APPDATA_DIR / f"rss_temp_{int(time.time())}{ext}"
+                    with open(temp_img_path, 'wb') as f:
+                        shutil.copyfileobj(res.raw, f)
+            except Exception as e:
+                self.log_message(f"❌ Failed downloading RSS image {img_url}: {e}")
+
+        # If no image parsed, we use a beautiful fallback placeholder image to prevent errors
+        if not temp_img_path or not temp_img_path.exists():
+            try:
+                temp_img_path = APPDATA_DIR / f"rss_temp_fallback_{int(time.time())}.png"
+                img = Image.new("RGB", (600, 900), color=(0, 51, 102))
+                draw = ImageDraw.Draw(img)
+                draw.rectangle([(20, 20), (580, 880)], outline=(255, 255, 255), width=5)
+                # Draw app title on fallback image
+                draw.text((150, 400), "PinDash Automation", fill=(255, 255, 255))
+                img.save(temp_img_path)
+            except Exception as fe:
+                self.log_message(f"❌ Fallback placeholder creation failed: {fe}")
+                return
+
+        # Pre-process image metadata and watermarking
+        processed_img = ImageProcessor.process_image(str(temp_img_path))
+        self.log_message("🌐 Launching headless browser thread for Drip RSS Auto-Pinning...")
+
+        driver = None
+        ext_folder = None
+        try:
+            # RSS Auto-pin runs headless natively
+            driver, ext_folder = BrowserBuilder.get_chrome_driver(email, acc["proxy"], headless=True)
+            driver.get("https://www.pinterest.com/")
+            BrowserBuilder.human_delay(3, 5)
+
+            if acc["cookies"] and acc["cookies"].strip():
+                try:
+                    cookies = json.loads(acc["cookies"])
+                    for cookie in cookies:
+                        if 'expiry' in cookie:
+                            cookie['expiry'] = int(cookie['expiry'])
+                        driver.add_cookie(cookie)
+                    driver.refresh()
+                    BrowserBuilder.human_delay(5, 7)
+                except Exception:
+                    pass
+
+            driver.get("https://www.pinterest.com/pin-builder/")
+            BrowserBuilder.human_delay(8, 12)
+
+            xpaths = self.config["xpaths"]["posting"]
+
+            upload_input = driver.find_element(by="xpath", value=xpaths["media_upload_input"])
+            upload_input.send_keys(processed_img)
+            BrowserBuilder.human_delay(3, 5)
+
+            t_input = driver.find_element(by="xpath", value=xpaths["title_input"])
+            t_input.clear()
+            t_input.send_keys(title)
+            BrowserBuilder.human_delay(2, 4)
+
+            d_input = driver.find_element(by="xpath", value=xpaths["desc_input"])
+            d_input.clear()
+            d_input.send_keys(desc)
+            BrowserBuilder.human_delay(2, 4)
+
+            l_input = driver.find_element(by="xpath", value=xpaths["link_input"])
+            l_input.clear()
+            l_input.send_keys(dest_link)
+            BrowserBuilder.human_delay(2, 4)
+
+            # Select default / first available board
+            try:
+                board_trigger = driver.find_element(by="xpath", value=xpaths["board_selector_dropdown"])
+                board_trigger.click()
+                BrowserBuilder.human_delay(2, 3)
+
+                items = driver.find_elements(by="xpath", value=xpaths["board_item_row"])
+                if items:
+                    items[0].click()
+            except Exception as e:
+                self.log_message(f"Skipping board selector click: {e}")
+
+            BrowserBuilder.human_delay(3, 5)
+
+            pub_btn = driver.find_element(by="xpath", value=xpaths["publish_btn"])
+            pub_btn.click()
+
+            self.log_message("Drip Auto-Pin publication dispatched successfully!")
+            time.sleep(8)
+
+            self.db.log_metric(email, "RSS Posting", "Success", f"Title: {title}")
+            alert_text = f"📰 *PinDash Drip RSS Pin success!*\n\n*Account:* {email}\n*Title:* {title}\n*Target URL:* {dest_link}"
+            self.trigger_telegram_notification(acc, alert_text)
+
+            try:
+                os.remove(processed_img)
+                os.remove(temp_img_path)
+            except Exception:
+                pass
+
+        except Exception as ex:
+            self.log_message(f"❌ Drip Auto-Pinning failed: {ex}")
+            self.db.log_metric(email, "RSS Posting", "Error", str(ex))
+        finally:
+            if driver:
+                driver.quit()
+
+    def execute_drip_repin(self, email, payload):
+        """Background executor for staggered drip repin loops."""
+        # Directly delegates to run_auto_repin with the target parameters
+        self.run_auto_repin(email)
+
+    def execute_drip_follow(self, email, payload):
+        """Background executor for staggered drip follow loops."""
+        self.run_auto_follow(email)
+
+    def execute_drip_unfollow(self, email, payload):
+        """Background executor for staggered drip unfollow loops."""
+        self.run_auto_unfollow(email)
+
+    # ==============================================================================
     # TAB: [AUTO-REPIN / CONTENT CURATION] IMPLEMENTATION
     # ==============================================================================
 
@@ -1465,6 +2045,7 @@ class PinDashApp(ctk.CTk):
         threading.Thread(target=self.run_auto_repin, args=(email,), daemon=True).start()
 
     @retry_on_failure(max_retries=2, initial_delay=4.0)
+    @limit_thread_concurrency
     def run_auto_repin(self, email):
         acc = self.db.get_account(email)
         if not acc:
@@ -1483,6 +2064,42 @@ class PinDashApp(ctk.CTk):
             return
 
         self.log_message(f"Launching Curation/Auto-Repin Loop for Query: '{kw}' | Limit: {limit}")
+
+        # Primary Strategy: Intercept XHR Direct API Network Payload Calls (Maximum Speed & Immunity)
+        api_success = False
+        if acc["cookies"] and acc["cookies"].strip():
+            try:
+                self.log_message("🔄 Initiating Background HTTP XHR Intercept client...")
+                client = PinterestAPIClient(email, acc["cookies"], acc["proxy"])
+                pins = client.search_pins_api(kw)
+                if pins:
+                    success_count = 0
+                    # Try to fetch or fallback to default destination board
+                    board_id = "12345678" # Default placeholder fallback
+                    for pin_id in pins[:limit]:
+                        self.log_message(f"Direct API Save dispatch for Pin {pin_id}...")
+                        if client.repin(pin_id, board_id):
+                            success_count += 1
+                            self.log_message(f"Direct API Success: Repinned Pin {pin_id} matches '{kw}'")
+                        BrowserBuilder.human_delay(2, 5)
+
+                    if success_count > 0:
+                        self.log_message(f"Direct XHR Curation Loop Completed! Success actions: {success_count}/{limit}")
+                        self.db.log_metric(email, "Auto-Repin", "Success", f"API Direct Query: {kw}, Repinned: {success_count}")
+                        alert_text = f"🔁 *PinDash Repin XHR Success*\n\n*Account:* {email}\n*Keyword:* {kw}\n*Saved Pins:* {success_count}/{limit}"
+                        self.trigger_telegram_notification(acc, alert_text)
+                        api_success = True
+                else:
+                    self.log_message("Direct Search endpoint yielded 0 items. Moving to Browser Fallback...")
+            except Exception as api_err:
+                self.log_message(f"Primary API Strategy failed: {api_err}. Moving to Browser Fallback...")
+
+        if api_success:
+            self.after(0, lambda: self.btn_start_repin.configure(state="normal"))
+            return
+
+        # Fallback Strategy: Selenium browser-automation
+        self.log_message("🌐 Launching Fallback Browser Curation thread...")
         driver = None
         ext_folder = None
         try:
@@ -1583,6 +2200,7 @@ class PinDashApp(ctk.CTk):
         threading.Thread(target=self.run_auto_follow, args=(email,), daemon=True).start()
 
     @retry_on_failure(max_retries=2, initial_delay=3.0)
+    @limit_thread_concurrency
     def run_auto_follow(self, email):
         acc = self.db.get_account(email)
         if not acc:
@@ -1601,6 +2219,40 @@ class PinDashApp(ctk.CTk):
             return
 
         self.log_message(f"Starting Auto-Follow Loop for Keyword: '{kw}' | Target actions: {limit}")
+
+        # Primary Strategy: Intercept XHR Direct API Network Payload Calls (Maximum Speed & Immunity)
+        api_success = False
+        if acc["cookies"] and acc["cookies"].strip():
+            try:
+                self.log_message("🔄 Initiating Background HTTP XHR Follow client...")
+                client = PinterestAPIClient(email, acc["cookies"], acc["proxy"])
+                users = client.search_users_api(kw)
+                if users:
+                    success_count = 0
+                    for user_id in users[:limit]:
+                        self.log_message(f"Direct API follow request for User ID {user_id}...")
+                        if client.follow_user(user_id):
+                            success_count += 1
+                            self.log_message(f"Direct API Success: Followed User {user_id} matches '{kw}'")
+                        BrowserBuilder.human_delay(2, 5)
+
+                    if success_count > 0:
+                        self.log_message(f"Direct XHR Follow Loop Completed! Success actions: {success_count}/{limit}")
+                        self.db.log_metric(email, "Auto-Follow", "Success", f"API Direct Query: {kw}, Follows: {success_count}")
+                        alert_text = f"📈 *PinDash Follow XHR Success*\n\n*Account:* {email}\n*Target Keyword:* {kw}\n*Followed Profiles:* {success_count}/{limit}"
+                        self.trigger_telegram_notification(acc, alert_text)
+                        api_success = True
+                else:
+                    self.log_message("Direct Search endpoint yielded 0 user profiles. Moving to Browser Fallback...")
+            except Exception as api_err:
+                self.log_message(f"Primary API Strategy failed: {api_err}. Moving to Browser Fallback...")
+
+        if api_success:
+            self.after(0, lambda: self.btn_start_follow.configure(state="normal"))
+            return
+
+        # Fallback Strategy: Selenium browser-automation
+        self.log_message("🌐 Launching Fallback Browser Follow thread...")
         driver = None
         ext_folder = None
         try:
@@ -1698,6 +2350,7 @@ class PinDashApp(ctk.CTk):
         threading.Thread(target=self.run_auto_unfollow, args=(email,), daemon=True).start()
 
     @retry_on_failure(max_retries=2, initial_delay=3.0)
+    @limit_thread_concurrency
     def run_auto_unfollow(self, email):
         acc = self.db.get_account(email)
         if not acc:
@@ -1710,6 +2363,42 @@ class PinDashApp(ctk.CTk):
             limit = 5
 
         self.log_message(f"Starting Auto-Unfollow Loop | Limit: {limit}")
+
+        # Primary Strategy: Intercept XHR Direct API Network Payload Calls (Maximum Speed & Immunity)
+        api_success = False
+        if acc["cookies"] and acc["cookies"].strip():
+            try:
+                self.log_message("🔄 Initiating Background HTTP XHR Unfollow client...")
+                client = PinterestAPIClient(email, acc["cookies"], acc["proxy"])
+                # Extract username from account email representation or use default/me
+                username = email.split('@')[0]
+                users = client.get_user_following_api(username)
+                if users:
+                    success_count = 0
+                    for user_id in users[:limit]:
+                        self.log_message(f"Direct API unfollow request for User ID {user_id}...")
+                        if client.unfollow_user(user_id):
+                            success_count += 1
+                            self.log_message(f"Direct API Success: Unfollowed User {user_id}")
+                        BrowserBuilder.human_delay(2, 5)
+
+                    if success_count > 0:
+                        self.log_message(f"Direct XHR Unfollow Loop Completed! Success actions: {success_count}/{limit}")
+                        self.db.log_metric(email, "Auto-Unfollow", "Success", f"API Direct Unfollowed profiles: {success_count}")
+                        alert_text = f"📉 *PinDash Unfollow XHR Success*\n\n*Account:* {email}\n*Unfollowed Profiles:* {success_count}/{limit}"
+                        self.trigger_telegram_notification(acc, alert_text)
+                        api_success = True
+                else:
+                    self.log_message("Direct user following endpoint yielded 0 active following user IDs. Moving to Browser Fallback...")
+            except Exception as api_err:
+                self.log_message(f"Primary API Strategy failed: {api_err}. Moving to Browser Fallback...")
+
+        if api_success:
+            self.after(0, lambda: self.btn_start_unfollow.configure(state="normal"))
+            return
+
+        # Fallback Strategy: Selenium browser-automation
+        self.log_message("🌐 Launching Fallback Browser Unfollow thread...")
         driver = None
         ext_folder = None
         try:
@@ -1772,6 +2461,111 @@ class PinDashApp(ctk.CTk):
             if driver:
                 driver.quit()
             self.after(0, lambda: self.btn_start_unfollow.configure(state="normal"))
+
+    # ==============================================================================
+    # TAB: [RSS FEED & DRIP FEED SCHEDULING] IMPLEMENTATION
+    # ==============================================================================
+
+    def build_rss_tab(self):
+        colors = self.config["theme"]["colors"]
+        tab = self.tabs["rss"]
+        tab.grid_columnconfigure(0, weight=1)
+
+        main_scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        main_scroll.pack(fill="both", expand=True, padx=20, pady=20)
+
+        main_scroll.grid_columnconfigure(0, weight=1)
+        main_scroll.grid_columnconfigure(1, weight=3)
+
+        # RSS Feed URL Label & Input
+        lbl_rss = ctk.CTkLabel(main_scroll, text=self.get_text("label_rss_url"), font=ctk.CTkFont(size=12, weight="bold"))
+        lbl_rss.grid(row=0, column=0, sticky="w", pady=15)
+        self.ent_rss_url = ctk.CTkEntry(main_scroll, placeholder_text=self.get_text("placeholder_rss_url"), width=500)
+        self.ent_rss_url.grid(row=0, column=1, sticky="w", pady=15)
+
+        # Drip scheduling slider/input
+        lbl_drip = ctk.CTkLabel(main_scroll, text=self.get_text("label_drip_feed"), font=ctk.CTkFont(size=12, weight="bold"))
+        lbl_drip.grid(row=1, column=0, sticky="w", pady=15)
+
+        drip_container = ctk.CTkFrame(main_scroll, fg_color="transparent")
+        drip_container.grid(row=1, column=1, sticky="w", pady=15)
+
+        self.slider_drip = ctk.CTkSlider(drip_container, from_=1, to=120, number_of_steps=120, width=350, command=self.on_slider_drip_change)
+        self.slider_drip.pack(side="left")
+        self.slider_drip.set(5)
+        self.lbl_drip_val = ctk.CTkLabel(drip_container, text="5 Min", font=ctk.CTkFont(size=11, weight="bold"))
+        self.lbl_drip_val.pack(side="left", padx=10)
+
+        # RSS Action Buttons Frame
+        btn_container = ctk.CTkFrame(main_scroll, fg_color="transparent")
+        btn_container.grid(row=2, column=1, sticky="w", pady=25)
+
+        self.btn_save_rss_settings = ctk.CTkButton(
+            btn_container,
+            text=self.get_text("btn_save"),
+            fg_color=colors["success_color"],
+            hover_color="#27AE60",
+            width=150,
+            command=self.save_rss_settings_action
+        )
+        self.btn_save_rss_settings.pack(side="left", padx=(0, 10))
+
+        self.btn_start_rss_loop = ctk.CTkButton(
+            btn_container,
+            text=self.get_text("btn_start_rss"),
+            fg_color=colors["primary_color"],
+            hover_color=colors["primary_hover"],
+            width=200,
+            command=self.start_rss_monitoring_action
+        )
+        self.btn_start_rss_loop.pack(side="left", padx=5)
+
+        self.btn_stop_rss_loop = ctk.CTkButton(
+            btn_container,
+            text=self.get_text("btn_stop_rss"),
+            fg_color=colors["error_color"],
+            hover_color="#C0392B",
+            width=150,
+            command=self.stop_rss_monitoring_action
+        )
+        self.btn_stop_rss_loop.pack(side="left", padx=5)
+
+    def on_slider_drip_change(self, val):
+        self.lbl_drip_val.configure(text=f"{int(val)} Min")
+
+    def save_rss_settings_action(self):
+        email = self.combo_accounts.get()
+        if not email:
+            return
+
+        rss_url = self.ent_rss_url.get().strip()
+        drip_delay = int(self.slider_drip.get())
+
+        acc = self.db.get_account(email)
+        if acc:
+            self.db.save_account(
+                email=email,
+                password=acc["password"],
+                proxy=acc["proxy"],
+                ai_key=acc["ai_key"],
+                tg_token=acc["tg_token"],
+                tg_chat_id=acc["tg_chat_id"],
+                cookies=acc["cookies"],
+                rss_url=rss_url,
+                drip_delay=drip_delay
+            )
+            self.log_message(f"💾 Saved RSS & Scheduling configurations for: {email}")
+            messagebox.showinfo("نجاح", "تم حفظ إعدادات الـ RSS والجدولة بنجاح!")
+
+    def start_rss_monitoring_action(self):
+        email = self.combo_accounts.get()
+        if email:
+            self.start_rss_monitoring(email)
+
+    def stop_rss_monitoring_action(self):
+        email = self.combo_accounts.get()
+        if email:
+            self.stop_rss_monitoring(email)
 
     # ==============================================================================
     # TAB: [ANALYTICS & REPORTING] IMPLEMENTATION

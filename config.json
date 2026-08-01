@@ -29,6 +29,7 @@
       "tab_auto_unfollow": "إلغاء المتابعة",
       "tab_analytics": "التحليلات والتقارير",
       "tab_ai_telegram": "الذكاء الاصطناعي وتيليجرام",
+      "tab_rss": "تغذية RSS والجدولة",
       "btn_save": "حفظ",
       "btn_delete": "حذف",
       "btn_add_account": "إضافة حساب",
@@ -41,12 +42,15 @@
       "btn_start_unfollow": "بدء إلغاء المتابعة التلقائي",
       "btn_generate_seo": "تحسين المحتوى بالذكاء الاصطناعي (SEO)",
       "btn_test_telegram": "ارسال رسالة تجريبية لتليجرام",
+      "btn_start_rss": "تشغيل مراقبة RSS التلقائية",
+      "btn_stop_rss": "إيقاف مراقبة RSS",
       "placeholder_email": "البريد الإلكتروني للعنوان",
       "placeholder_password": "كلمة المرور",
       "placeholder_proxy": "البروكسي (IP:Port أو IP:Port:User:Pass)",
       "placeholder_ai_key": "مفتاح OpenAI API Key",
       "placeholder_tg_token": "رمز بوت تيليجرام Telegram Token",
       "placeholder_tg_chat": "معرف دردشة تيليجرام Chat ID",
+      "placeholder_rss_url": "رابط تغذية RSS للموقع (مثال: WordPress Feed)",
       "label_select_account": "اختر حسابًا نشطًا:",
       "label_pin_title": "عنوان الدبوس:",
       "label_pin_desc": "وصف الدبوس:",
@@ -61,6 +65,8 @@
       "label_unfollow_limit": "الحد الأقصى لإلغاء المتابعة:",
       "label_tg_username": "اسم مستخدم بوت تليجرام:",
       "label_ai_prompt": "الكلمات المفتاحية المخصصة للذكاء الاصطناعي:",
+      "label_rss_url": "رابط تغذية RSS للمدونة:",
+      "label_drip_feed": "الجدولة التلقائية المتقطعة (Drip Feed - بالدقائق):",
       "status_success": "تم بنجاح!",
       "status_failed": "فشلت العملية!",
       "no_accounts_found": "لا توجد حسابات مسجلة في قاعدة البيانات.",
@@ -81,6 +87,7 @@
       "tab_auto_unfollow": "Auto-Unfollow",
       "tab_analytics": "Analytics & Reports",
       "tab_ai_telegram": "AI & Telegram",
+      "tab_rss": "RSS Feed & Scheduling",
       "btn_save": "Save",
       "btn_delete": "Delete",
       "btn_add_account": "Add Account",
@@ -93,12 +100,15 @@
       "btn_start_unfollow": "Start Auto-Unfollow Loop",
       "btn_generate_seo": "Optimize Content via AI (SEO)",
       "btn_test_telegram": "Send Telegram Test Message",
+      "btn_start_rss": "Start RSS Monitor",
+      "btn_stop_rss": "Stop RSS Monitor",
       "placeholder_email": "Account Email Address",
       "placeholder_password": "Account Password",
       "placeholder_proxy": "Proxy IP:Port or IP:Port:User:Pass",
       "placeholder_ai_key": "OpenAI API Key",
       "placeholder_tg_token": "Telegram Bot Token",
       "placeholder_tg_chat": "Telegram Chat ID",
+      "placeholder_rss_url": "RSS Feed URL (e.g., WordPress feed)",
       "label_select_account": "Select Active Account:",
       "label_pin_title": "Pin Title:",
       "label_pin_desc": "Pin Description:",
@@ -113,6 +123,8 @@
       "label_unfollow_limit": "Max Unfollow Actions:",
       "label_tg_username": "Telegram Bot Username:",
       "label_ai_prompt": "Custom Keywords/Prompt for AI:",
+      "label_rss_url": "RSS Blog Feed URL:",
+      "label_drip_feed": "Drip Feed Scheduler Delay (Minutes):",
       "status_success": "Operation successful!",
       "status_failed": "Operation failed!",
       "no_accounts_found": "No accounts registered in local DB.",
@@ -125,30 +137,30 @@
       "email_input": "//input[@id='email']",
       "password_input": "//input[@id='password']",
       "submit_btn": "//button[@type='submit']",
-      "verification_indicator": "//div[@data-test-id='header-profile']|//button[@aria-label='Profile']|//div[@data-test-id='HeaderAccountButton']"
+      "verification_indicator": "//*[@aria-label='Profile']|//*[contains(@data-test-id, 'header-profile')]|//*[contains(@data-test-id, 'HeaderAccountButton')]"
     },
     "posting": {
-      "media_upload_input": "//input[@type='file'][@id='media-upload-input']|//input[@type='file']",
-      "title_input": "//input[@id='pin-draft-title']|//textarea[contains(@id, 'title')]",
+      "media_upload_input": "//input[@type='file']",
+      "title_input": "//*[@id='pin-draft-title']|//textarea[contains(@id, 'title')]",
       "desc_input": "//textarea[contains(@id, 'description')]",
       "link_input": "//input[contains(@id, 'link')]|//input[@placeholder='Add a destination link']",
-      "board_selector_dropdown": "//button[contains(@data-test-id, 'board-dropdown')]|//div[contains(@data-test-id, 'board-selector')]",
+      "board_selector_dropdown": "//*[contains(@data-test-id, 'board-dropdown')]|//*[contains(@data-test-id, 'board-selector')]",
       "board_search_input": "//input[contains(@placeholder, 'Search')]",
-      "board_item_row": "//div[contains(@data-test-id, 'board-row')]|//div[contains(@role, 'listitem')]",
-      "publish_btn": "//button[contains(@data-test-id, 'publish')]|//button//span[text()='Publish']/.."
+      "board_item_row": "//*[contains(@data-test-id, 'board-row')]|//div[contains(@role, 'listitem')]",
+      "publish_btn": "//*[contains(@data-test-id, 'publish')]|//button//span[text()='Publish']/.."
     },
     "repin": {
       "search_input": "//input[@name='q']",
-      "save_btn": "//button[contains(@data-test-id, 'PinActionButton')]|//div[contains(@data-test-id, 'SaveButton')]"
+      "save_btn": "//*[contains(@data-test-id, 'PinActionButton')]|//*[contains(@data-test-id, 'SaveButton')]"
     },
     "follow": {
       "search_input": "//input[@name='q']",
-      "profile_link": "//div[@data-test-id='search-user-card']//a|//a[contains(@href, '/')]//div[text()]/../..",
-      "follow_btn": "//button[contains(@data-test-id, 'FollowButton')]|//button//div[text()='Follow']/.."
+      "profile_link": "//*[contains(@data-test-id, 'search-user-card')]//a|//a[contains(@href, '/')]//div[text()]/../..",
+      "follow_btn": "//*[contains(@data-test-id, 'FollowButton')]|//button//div[text()='Follow']/.."
     },
     "unfollow": {
       "following_tab": "//a[contains(@href, '/following/')]",
-      "unfollow_btn": "//button[contains(@data-test-id, 'UnfollowButton')]|//button//div[text()='Following']/.."
+      "unfollow_btn": "//*[contains(@data-test-id, 'UnfollowButton')]|//button//div[text()='Following']/.."
     }
   }
 }
